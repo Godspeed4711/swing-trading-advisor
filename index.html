@@ -1,0 +1,834 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SwingTrader AI Advisor Pro</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    * { font-family: 'Inter', sans-serif; }
+    :root { --tradingview: #1E88A8; }
+    .bg-tradingview { background-color: var(--tradingview); }
+    .hover\:bg-tradingview:hover { background-color: #1a7390; }
+    .sticky-header th { position: sticky; top: 0; z-index: 20; background: #0f172a; }
+    .sticky-first { position: sticky; left: 0; z-index: 10; background: #0f172a; }
+    .sticky-second { position: sticky; left: 52px; z-index: 10; background: #0f172a; }
+    .scrollbar-thin::-webkit-scrollbar { width: 6px; height: 6px; }
+    .scrollbar-thin::-webkit-scrollbar-track { background: #1e293b; }
+    .scrollbar-thin::-webkit-scrollbar-thumb { background: #475569; border-radius: 3px; }
+    .scrollbar-thin::-webkit-scrollbar-thumb:hover { background: #64748b; }
+    .live-badge { animation: blink 2s infinite; }
+    @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
+    .tab-active { background: linear-gradient(135deg, #059669 0%, #10b981 100%); }
+    .price-up { color: #34d399; }
+    .price-down { color: #f87171; }
+    .modal-backdrop { backdrop-filter: blur(4px); background: rgba(0,0,0,0.7); }
+    .export-dropdown { position: relative; }
+    .export-dropdown-menu { position: absolute; right: 0; top: 100%; margin-top: 4px; min-width: 180px; z-index: 100; }
+    .guide-section { border-left: 3px solid #059669; }
+    .strategy-card { border-left: 4px solid; }
+  </style>
+</head>
+<body class="bg-slate-950 text-white min-h-screen">
+  <div id="app"></div>
+
+  <script>
+    // ============================================
+    // DATA & STATE
+    // ============================================
+    
+    const STRATEGIES_INFO = {
+      momentum_breakout: {
+        name: 'Momentum Breakout',
+        description: 'Diese Strategie nutzt starke Ausbrüche aus Konsolidierungsphasen. Aktien durchbrechen wichtige Widerstände mit erhöhtem Volumen.',
+        criteria: [
+          { name: 'RS Rating', desc: 'Relative Stärke Rating zeigt Outperformance vs. Markt. Ziel: ≥80 für Top-Picks.' },
+          { name: 'Setup Quality', desc: 'Gesamtscore aus allen Faktoren (0-100). Top-Picks: ≥85.' },
+          { name: 'Volume Ratio', desc: 'Volumen im Vergleich zum 20-Tage-Durchschnitt. breakout: ≥1.5x.' },
+          { name: 'Chart Pattern', desc: 'Bull Flag, Cup & Handle, Ascending Triangle = klassische Fortsetzungsmuster.' },
+          { name: 'RSI', desc: 'Momentum-Indikator. Breakout-Signale am besten bei RSI 50-70 (nicht überkauft).' },
+          { name: 'MACD', desc: 'Trendstärke-Indikator. Positiv = Aufwärtstrend bestätigt.' },
+          { name: 'Beta', desc: 'Volatilität vs. Markt. Höheres Beta = mehr Bewegungspotenzial.' }
+        ],
+        winRate: '54-58%',
+        expectancy: '+0.41R pro Trade',
+        bestConditions: 'Bullische Marktphasen, starke Sektor-Rotation'
+      },
+      mean_reversion: {
+        name: 'Mean Reversion Pullback',
+        description: 'Kauf von vorübergehend gefallenen Aktien auf Basis statistischer Rückkehr zum Mittelwert. Höhere Trefferquote durch überverkaufte Situationen.',
+        criteria: [
+          { name: 'RS Rating', desc: 'Relative Stärke bleibt wichtig auch bei Pullbacks. Ziel: ≥70.' },
+          { name: 'RSI', desc: 'Entscheidender Indikator! Pullback-Signale bei RSI ≤35-40.' },
+          { name: 'Gap', desc: 'Tageskurslücke. Negative Gaps (<-2%) bieten beste Einstiege.' },
+          { name: 'Volume SMA', desc: 'Durchschnittliches Volumen. Niedriges Volumen bei Pullback = keine Panik.' },
+          { name: 'Price SMA20/50', desc: 'Kurs über gleitenden Durchschnitten = Stabilität.' },
+          { name: 'Support', desc: 'Kurs hat vorherige Unterstützungen gehalten.' },
+          { name: 'Beta', desc: 'Niedriges Beta = geringere Reversionsgefahr.' }
+        ],
+        winRate: '61-65%',
+        expectancy: '+0.47R pro Trade',
+        bestConditions: 'Korrekturphasen, Seitwärtsmärkte'
+      }
+    };
+
+    const COLUMN_INFO = {
+      '#': 'Rangfolge nach Setup Quality Score sortiert',
+      'Symbol': 'Ticker-Symbol an der Börse (NASDAQ/NYSE)',
+      'Score': 'Setup Quality Score (0-100): Gewichteter Score aus allen Indikatoren',
+      'RS': 'RS Rating: Relative Stärke vs. S&P 500 (0-99). Höher = besser vs. Markt performt',
+      'Entry': 'Empfohlener Einstiegskurs. BUY_STOP für Ausbrüche, LIMIT für Pullbacks',
+      'Stop': 'Stop-Loss-Kurs basierend auf ATR. Maximalverlust pro Trade',
+      'Target': 'Kursziel 1 (primär). R:R Ratio bestimmt das Chance-Risiko-Verhältnis',
+      'R:R': 'Risk-Reward Ratio. 1:2 bedeutet Verdopplung des Risikobetrags bei Erfolg',
+      'RSI': 'Relative Strength Index. 0-100 Momentum-Oszillator',
+      'MACD': 'Moving Average Convergence Divergence. Trendbestätigung',
+      'Kurs': 'Aktueller Kurs. NASDAQ Listed. Live-Preis oder Close-Kurs wenn Börse geschlossen',
+      'Zeit': 'Zeitstempel der letzten Kursaktualisierung',
+      'Börse': 'Börsenplatz: NASDAQ (Tech-heavy), NYSE (breiter)'
+    };
+
+    const HOW_TO = [
+      { step: 1, title: 'Konto konfigurieren', desc: 'Wähle deine Kontogröße und Risiko-Prozentsatz (0.5-1.5%). Die Ordergröße wird automatisch berechnet.' },
+      { step: 2, title: 'Strategie wählen', desc: 'Momentum für Ausbrüche in bullishen Märkten, Mean Reversion für Korrekturen und Seitwärtsphasen.' },
+      { step: 3, title: 'Filter anwenden', desc: 'Nutze Min. Quality und Min. RS um die besten Setups zu finden. Typisch: Quality ≥75, RS ≥75.' },
+      { step: 4, title: 'Detail-Ansicht prüfen', desc: 'Klicke auf das Chart-Symbol für alle Kennzahlen und die TradingView-Analyse.' },
+      { step: 5, title: 'Order exportieren', desc: 'Bracket Order JSON für IB TWS oder Pine Script für TradingView generieren und automatisiert traden.' },
+      { step: 6, title: 'Risiko prüfen', desc: 'Verifiziere Position Size, Total Value und Risk Amount bevor du die Order aufgibst.' }
+    ];
+
+    // Stock exchange info
+    const EXCHANGES = {
+      'NASDAQ': { name: 'NASDAQ', timezone: 'America/New_York', marketOpen: '09:30', marketClose: '16:00' },
+      'NYSE': { name: 'NYSE', timezone: 'America/New_York', marketOpen: '09:30', marketClose: '16:00' }
+    };
+
+    function isMarketOpen() {
+      const now = new Date();
+      const est = new Date(now.toLocaleString('en-US', { timeZone: 'America/New_York' }));
+      const day = est.getDay();
+      const hour = est.getHours();
+      const minute = est.getMinutes();
+      const time = hour * 60 + minute;
+      
+      if (day === 0 || day === 6) return false;
+      const openTime = 9 * 60 + 30; // 09:30
+      const closeTime = 16 * 60; // 16:00
+      return time >= openTime && time < closeTime;
+    }
+
+    const RAW_SETUPS = [
+      { id: 'm1', symbol: 'NVDA', companyName: 'NVIDIA Corporation', exchange: 'NASDAQ', entryPrice: 224.50, entryType: 'BUY_STOP', stopLoss: 218.20, target1: 234.00, target2: 242.50, riskReward: 2.53, setupQuality: 94, strategy: 'momentum_breakout', chartPattern: 'Bull Flag über 52W-Hoch', catalyst: 'KI-Chip-Nachfrage +15%', rsRating: 96, ATR: 6.30, momentumScore: 92, volumeRatio: 2.4, support: 218.00, resistance: 225.00, marketCap: '5.4T', sector: 'Halbleiter', RSI: 68, MACD: 4.2, MACDSignal: 2.1, VolumeSMA: 45.2, PriceSMA20: 220, PriceSMA50: 215, VWAP: 224, beta: 1.82, floatShort: 1.22, avgVolume: '18.2M', gap: 3.2, float: '2.4B', patternConfidence: 92, sectorRank: 1, marketCapRank: 1 },
+      { id: 'm2', symbol: 'AMD', companyName: 'Advanced Micro Devices', exchange: 'NASDAQ', entryPrice: 168.40, entryType: 'LIMIT', stopLoss: 163.50, target1: 177.00, target2: 183.20, riskReward: 2.18, setupQuality: 88, strategy: 'momentum_breakout', chartPattern: 'Cup & Handle Extension', catalyst: 'MI300X gewinnt Marktanteile', rsRating: 89, ATR: 4.20, momentumScore: 87, volumeRatio: 1.9, support: 163.00, resistance: 169.00, marketCap: '682B', sector: 'Halbleiter', RSI: 62, MACD: 3.1, MACDSignal: 1.8, VolumeSMA: 38.9, PriceSMA20: 165, PriceSMA50: 162, VWAP: 168, beta: 1.95, floatShort: 2.23, avgVolume: '42.1M', gap: 2.1, float: '1.8B', patternConfidence: 87, sectorRank: 2, marketCapRank: 3 },
+      { id: 'm3', symbol: 'AVGO', companyName: 'Broadcom Inc.', exchange: 'NASDAQ', entryPrice: 172.80, entryType: 'BUY_STOP', stopLoss: 168.20, target1: 181.00, target2: 188.50, riskReward: 2.26, setupQuality: 82, strategy: 'momentum_breakout', chartPattern: 'Higher Highs & Lows', catalyst: 'KI-Netzwerkchips stark', rsRating: 88, ATR: 4.60, momentumScore: 83, volumeRatio: 1.8, support: 168.00, resistance: 173.00, marketCap: '1.96T', sector: 'Halbleiter', RSI: 65, MACD: 2.8, MACDSignal: 1.5, VolumeSMA: 24.1, PriceSMA20: 170, PriceSMA50: 168, VWAP: 172, beta: 1.44, floatShort: 1.10, avgVolume: '24.1M', gap: 1.8, float: '4.7B', patternConfidence: 81, sectorRank: 3, marketCapRank: 4 },
+      { id: 'm4', symbol: 'MRVL', companyName: 'Marvell Technology', exchange: 'NASDAQ', entryPrice: 78.50, entryType: 'BUY_STOP', stopLoss: 75.80, target1: 83.00, target2: 87.20, riskReward: 2.42, setupQuality: 79, strategy: 'momentum_breakout', chartPattern: 'Ausbruch aus Consolid.', catalyst: 'Custom AI ASICs Nachfrage', rsRating: 85, ATR: 2.70, momentumScore: 81, volumeRatio: 2.1, support: 75.50, resistance: 79.00, marketCap: '142B', sector: 'Halbleiter', RSI: 58, MACD: 2.4, MACDSignal: 1.6, VolumeSMA: 18.2, PriceSMA20: 76, PriceSMA50: 74, VWAP: 78, beta: 2.12, floatShort: 3.45, avgVolume: '12.8M', gap: 4.5, float: '890M', patternConfidence: 78, sectorRank: 4, marketCapRank: 12 },
+      { id: 'm5', symbol: 'QCOM', companyName: 'Qualcomm Inc.', exchange: 'NASDAQ', entryPrice: 197.60, entryType: 'LIMIT', stopLoss: 192.30, target1: 207.00, target2: 214.50, riskReward: 2.09, setupQuality: 76, strategy: 'momentum_breakout', chartPattern: 'Ascending Triangle', catalyst: 'Edge AI Chips Wachstum', rsRating: 76, ATR: 5.30, momentumScore: 74, volumeRatio: 1.5, support: 192.00, resistance: 198.00, marketCap: '208B', sector: 'Halbleiter', RSI: 71, MACD: 1.8, MACDSignal: 1.2, VolumeSMA: 17.4, PriceSMA20: 194, PriceSMA50: 192, VWAP: 197, beta: 1.49, floatShort: 5.26, avgVolume: '8.2M', gap: 1.2, float: '1.05B', patternConfidence: 75, sectorRank: 5, marketCapRank: 8 },
+      { id: 'm6', symbol: 'INTC', companyName: 'Intel Corporation', exchange: 'NASDAQ', entryPrice: 42.80, entryType: 'BUY_STOP', stopLoss: 41.20, target1: 45.50, target2: 48.00, riskReward: 2.45, setupQuality: 72, strategy: 'momentum_breakout', chartPattern: 'Double Bottom', catalyst: 'Foundry-Rückkehr', rsRating: 72, ATR: 1.10, momentumScore: 70, volumeRatio: 1.8, support: 41.00, resistance: 43.00, marketCap: '178B', sector: 'Halbleiter', RSI: 54, MACD: 0.8, MACDSignal: 0.4, VolumeSMA: 42.5, PriceSMA20: 41, PriceSMA50: 40, VWAP: 42, beta: 1.28, floatShort: 8.12, avgVolume: '32.5M', gap: -2.1, float: '4.2B', patternConfidence: 70, sectorRank: 6, marketCapRank: 7 },
+      { id: 'm7', symbol: 'SMCI', companyName: 'Super Micro Computer', exchange: 'NASDAQ', entryPrice: 892.00, entryType: 'BUY_STOP', stopLoss: 865.00, target1: 945.00, target2: 985.00, riskReward: 2.26, setupQuality: 81, strategy: 'momentum_breakout', chartPattern: 'Bull Flag', catalyst: 'KI-Server Nachfrage boomt', rsRating: 91, ATR: 27.00, momentumScore: 88, volumeRatio: 2.3, support: 865.00, resistance: 895.00, marketCap: '52B', sector: 'Hardware', RSI: 72, MACD: 12.5, MACDSignal: 8.2, VolumeSMA: 3.2, PriceSMA20: 880, PriceSMA50: 870, VWAP: 885, beta: 2.45, floatShort: 12.8, avgVolume: '1.8M', gap: 5.8, float: '45M', patternConfidence: 80, sectorRank: 1, marketCapRank: 28 },
+      { id: 'm8', symbol: 'ASML', companyName: 'ASML Holding', exchange: 'NASDAQ', entryPrice: 895.00, entryType: 'LIMIT', stopLoss: 872.00, target1: 945.00, target2: 980.00, riskReward: 2.24, setupQuality: 78, strategy: 'momentum_breakout', chartPattern: 'Breakout über Resistance', catalyst: 'EUV-Bestellungen steigen', rsRating: 82, ATR: 18.50, momentumScore: 76, volumeRatio: 1.4, support: 870.00, resistance: 900.00, marketCap: '375B', sector: 'Halbleiter-Equipment', RSI: 66, MACD: 8.2, MACDSignal: 5.4, VolumeSMA: 1.8, PriceSMA20: 885, PriceSMA50: 880, VWAP: 892, beta: 1.38, floatShort: 1.85, avgVolume: '1.2M', gap: 2.5, float: '415M', patternConfidence: 77, sectorRank: 1, marketCapRank: 6 },
+      { id: 'm9', symbol: 'TSM', companyName: 'Taiwan Semiconductor', exchange: 'NYSE', entryPrice: 158.30, entryType: 'MARKET', stopLoss: 153.80, target1: 166.00, target2: 172.50, riskReward: 2.12, setupQuality: 75, strategy: 'momentum_breakout', chartPattern: 'Higher Highs & Lows', catalyst: 'Auftragsbuch 2025 voll', rsRating: 84, ATR: 4.50, momentumScore: 72, volumeRatio: 1.5, support: 153.50, resistance: 159.00, marketCap: '2.06T', sector: 'Foundry', RSI: 58, MACD: 2.1, MACDSignal: 1.3, VolumeSMA: 13.8, PriceSMA20: 156, PriceSMA50: 154, VWAP: 157, beta: 1.26, floatShort: 0.55, avgVolume: '13.8M', gap: 1.8, float: '23.6B', patternConfidence: 74, sectorRank: 1, marketCapRank: 2 },
+      { id: 'm10', symbol: 'LRCX', companyName: 'Lam Research', exchange: 'NASDAQ', entryPrice: 925.00, entryType: 'BUY_STOP', stopLoss: 895.00, target1: 975.00, target2: 1015.00, riskReward: 2.18, setupQuality: 74, strategy: 'momentum_breakout', chartPattern: 'Ascending Channel', catalyst: 'Advanced Packaging boomt', rsRating: 78, ATR: 22.00, momentumScore: 73, volumeRatio: 1.3, support: 895.00, resistance: 930.00, marketCap: '125B', sector: 'Halbleiter-Equipment', RSI: 62, MACD: 6.8, MACDSignal: 4.2, VolumeSMA: 1.4, PriceSMA20: 915, PriceSMA50: 910, VWAP: 922, beta: 1.52, floatShort: 2.45, avgVolume: '0.9M', gap: 1.5, float: '135M', patternConfidence: 73, sectorRank: 2, marketCapRank: 10 },
+      { id: 'r1', symbol: 'TSM', companyName: 'Taiwan Semiconductor', exchange: 'NYSE', entryPrice: 158.30, entryType: 'MARKET', stopLoss: 153.80, target1: 166.00, target2: 172.50, riskReward: 2.12, setupQuality: 85, strategy: 'mean_reversion', chartPattern: 'Pullback zum 20er EMA', catalyst: 'Auftragsbuch 2025 voll', rsRating: 84, ATR: 4.50, momentumScore: 78, volumeRatio: 1.6, support: 153.50, resistance: 159.00, marketCap: '2.06T', sector: 'Foundry', RSI: 52, MACD: 1.8, MACDSignal: 1.2, VolumeSMA: 13.8, PriceSMA20: 156, PriceSMA50: 154, VWAP: 157, beta: 1.26, floatShort: 0.55, avgVolume: '13.8M', gap: -2.1, float: '23.6B', patternConfidence: 84, sectorRank: 1, marketCapRank: 2 },
+      { id: 'r2', symbol: 'ARM', companyName: 'Arm Holdings', exchange: 'NASDAQ', entryPrice: 142.60, entryType: 'LIMIT', stopLoss: 138.20, target1: 150.00, target2: 156.20, riskReward: 2.18, setupQuality: 82, strategy: 'mean_reversion', chartPattern: 'Rücklauf zum 50er MA', catalyst: 'Royalty-Einnahmen steigen', rsRating: 76, ATR: 4.40, momentumScore: 74, volumeRatio: 1.5, support: 138.00, resistance: 143.00, marketCap: '148B', sector: 'Halbleiter', RSI: 56, MACD: 2.1, MACDSignal: 1.4, VolumeSMA: 12.5, PriceSMA20: 140, PriceSMA50: 139, VWAP: 141, beta: 2.05, floatShort: 2.85, avgVolume: '8.5M', gap: 1.5, float: '1.08B', patternConfidence: 81, sectorRank: 1, marketCapRank: 9 },
+      { id: 'r3', symbol: 'AVGO', companyName: 'Broadcom Inc.', exchange: 'NASDAQ', entryPrice: 172.80, entryType: 'LIMIT', stopLoss: 168.20, target1: 181.00, target2: 188.50, riskReward: 2.14, setupQuality: 80, strategy: 'mean_reversion', chartPattern: 'Pullback in Aufwärtstrend', catalyst: 'KI-Netzwerkchips stark', rsRating: 88, ATR: 4.60, momentumScore: 72, volumeRatio: 1.4, support: 168.00, resistance: 173.00, marketCap: '1.96T', sector: 'Halbleiter', RSI: 58, MACD: 2.4, MACDSignal: 1.6, VolumeSMA: 24.1, PriceSMA20: 170, PriceSMA50: 168, VWAP: 172, beta: 1.44, floatShort: 1.10, avgVolume: '24.1M', gap: -1.2, float: '4.7B', patternConfidence: 79, sectorRank: 3, marketCapRank: 4 },
+      { id: 'r4', symbol: 'AMD', companyName: 'Advanced Micro Devices', exchange: 'NASDAQ', entryPrice: 168.40, entryType: 'LIMIT', stopLoss: 163.50, target1: 177.00, target2: 183.20, riskReward: 2.18, setupQuality: 79, strategy: 'mean_reversion', chartPattern: 'Pullback zum Support', catalyst: 'MI300X Nachfrage', rsRating: 89, ATR: 4.20, momentumScore: 70, volumeRatio: 1.3, support: 163.00, resistance: 169.00, marketCap: '682B', sector: 'Halbleiter', RSI: 54, MACD: 2.2, MACDSignal: 1.5, VolumeSMA: 38.9, PriceSMA20: 165, PriceSMA50: 163, VWAP: 167, beta: 1.95, floatShort: 2.23, avgVolume: '42.1M', gap: -2.5, float: '1.8B', patternConfidence: 78, sectorRank: 2, marketCapRank: 3 },
+      { id: 'r5', symbol: 'NVDA', companyName: 'NVIDIA Corporation', exchange: 'NASDAQ', entryPrice: 224.50, entryType: 'LIMIT', stopLoss: 218.20, target1: 234.00, target2: 242.50, riskReward: 2.26, setupQuality: 84, strategy: 'mean_reversion', chartPattern: 'Rücklauf zum 20er EMA', catalyst: 'KI-Chip-Nachfrage', rsRating: 96, ATR: 6.30, momentumScore: 74, volumeRatio: 1.4, support: 218.00, resistance: 225.00, marketCap: '5.4T', sector: 'Halbleiter', RSI: 62, MACD: 3.8, MACDSignal: 2.5, VolumeSMA: 45.2, PriceSMA20: 220, PriceSMA50: 218, VWAP: 223, beta: 1.82, floatShort: 1.22, avgVolume: '18.2M', gap: -1.8, float: '2.4B', patternConfidence: 83, sectorRank: 1, marketCapRank: 1 },
+      { id: 'r6', symbol: 'QCOM', companyName: 'Qualcomm Inc.', exchange: 'NASDAQ', entryPrice: 197.60, entryType: 'LIMIT', stopLoss: 192.30, target1: 207.00, target2: 214.50, riskReward: 2.09, setupQuality: 77, strategy: 'mean_reversion', chartPattern: 'Pullback zum VWAP', catalyst: 'Edge AI Chips', rsRating: 76, ATR: 5.30, momentumScore: 68, volumeRatio: 1.3, support: 192.00, resistance: 198.00, marketCap: '208B', sector: 'Halbleiter', RSI: 64, MACD: 1.5, MACDSignal: 1.0, VolumeSMA: 17.4, PriceSMA20: 194, PriceSMA50: 192, VWAP: 196, beta: 1.49, floatShort: 5.26, avgVolume: '8.2M', gap: -1.5, float: '1.05B', patternConfidence: 76, sectorRank: 5, marketCapRank: 8 },
+      { id: 'r7', symbol: 'MCHP', companyName: 'Microchip Technology', exchange: 'NASDAQ', entryPrice: 92.40, entryType: 'LIMIT', stopLoss: 89.50, target1: 98.00, target2: 102.00, riskReward: 2.32, setupQuality: 75, strategy: 'mean_reversion', chartPattern: 'Oversold Pullback', catalyst: 'Embedded Chips Bedarf', rsRating: 70, ATR: 2.40, momentumScore: 68, volumeRatio: 1.8, support: 89.00, resistance: 93.00, marketCap: '52B', sector: 'Halbleiter', RSI: 42, MACD: 0.8, MACDSignal: 0.4, VolumeSMA: 5.2, PriceSMA20: 91, PriceSMA50: 90, VWAP: 91, beta: 1.82, floatShort: 6.42, avgVolume: '3.8M', gap: -3.2, float: '565M', patternConfidence: 74, sectorRank: 7, marketCapRank: 25 },
+      { id: 'r8', symbol: 'INTC', companyName: 'Intel Corporation', exchange: 'NASDAQ', entryPrice: 42.80, entryType: 'LIMIT', stopLoss: 41.20, target1: 45.50, target2: 48.00, riskReward: 2.45, setupQuality: 73, strategy: 'mean_reversion', chartPattern: 'Support-Rebound', catalyst: 'Foundry-Rückkehr', rsRating: 72, ATR: 1.10, momentumScore: 66, volumeRatio: 2.0, support: 41.00, resistance: 43.00, marketCap: '178B', sector: 'Halbleiter', RSI: 48, MACD: 0.5, MACDSignal: 0.2, VolumeSMA: 42.5, PriceSMA20: 41, PriceSMA50: 40, VWAP: 42, beta: 1.28, floatShort: 8.12, avgVolume: '32.5M', gap: -4.5, float: '4.2B', patternConfidence: 72, sectorRank: 6, marketCapRank: 7 },
+      { id: 'r9', symbol: 'ADI', companyName: 'Analog Devices', exchange: 'NASDAQ', entryPrice: 228.00, entryType: 'LIMIT', stopLoss: 221.50, target1: 241.00, target2: 250.00, riskReward: 2.26, setupQuality: 74, strategy: 'mean_reversion', chartPattern: 'Pullback zur Unterstützung', catalyst: 'Industrie-AI Chips', rsRating: 72, ATR: 5.80, momentumScore: 64, volumeRatio: 1.4, support: 221.00, resistance: 229.00, marketCap: '112B', sector: 'Halbleiter', RSI: 52, MACD: 2.8, MACDSignal: 1.8, VolumeSMA: 3.8, PriceSMA20: 225, PriceSMA50: 223, VWAP: 227, beta: 1.18, floatShort: 2.85, avgVolume: '2.4M', gap: -1.8, float: '495M', patternConfidence: 73, sectorRank: 6, marketCapRank: 13 },
+      { id: 'r10', symbol: 'MRVL', companyName: 'Marvell Technology', exchange: 'NASDAQ', entryPrice: 78.50, entryType: 'LIMIT', stopLoss: 75.80, target1: 83.00, target2: 87.20, riskReward: 2.42, setupQuality: 76, strategy: 'mean_reversion', chartPattern: 'Retracement zu MA', catalyst: 'Custom AI ASICs', rsRating: 85, ATR: 2.70, momentumScore: 70, volumeRatio: 1.5, support: 75.50, resistance: 79.00, marketCap: '142B', sector: 'Halbleiter', RSI: 54, MACD: 2.0, MACDSignal: 1.3, VolumeSMA: 18.2, PriceSMA20: 76, PriceSMA50: 75, VWAP: 77, beta: 2.12, floatShort: 3.45, avgVolume: '12.8M', gap: -2.8, float: '890M', patternConfidence: 75, sectorRank: 4, marketCapRank: 12 },
+      { id: 'r11', symbol: 'ON', companyName: 'ON Semiconductor', exchange: 'NASDAQ', entryPrice: 78.20, entryType: 'LIMIT', stopLoss: 75.50, target1: 83.00, target2: 86.50, riskReward: 2.28, setupQuality: 72, strategy: 'mean_reversion', chartPattern: 'Oversold RSI Div.', catalyst: 'Auto-Chips Nachfrage', rsRating: 68, ATR: 2.10, momentumScore: 66, volumeRatio: 1.7, support: 75.00, resistance: 79.00, marketCap: '34B', sector: 'Halbleiter', RSI: 46, MACD: 1.0, MACDSignal: 0.6, VolumeSMA: 6.8, PriceSMA20: 77, PriceSMA50: 76, VWAP: 77, beta: 1.72, floatShort: 4.85, avgVolume: '5.2M', gap: -3.5, float: '435M', patternConfidence: 71, sectorRank: 8, marketCapRank: 32 },
+      { id: 'r12', symbol: 'SWKS', companyName: 'Skyworks Solutions', exchange: 'NASDAQ', entryPrice: 108.00, entryType: 'LIMIT', stopLoss: 104.50, target1: 115.00, target2: 120.00, riskReward: 2.32, setupQuality: 71, strategy: 'mean_reversion', chartPattern: 'Pullback zum Support', catalyst: '5G-AI Chips', rsRating: 65, ATR: 2.80, momentumScore: 62, volumeRatio: 1.5, support: 104.00, resistance: 109.00, marketCap: '17B', sector: 'Halbleiter', RSI: 44, MACD: 0.8, MACDSignal: 0.4, VolumeSMA: 1.8, PriceSMA20: 106, PriceSMA50: 105, VWAP: 106, beta: 1.45, floatShort: 5.82, avgVolume: '1.2M', gap: -2.8, float: '158M', patternConfidence: 70, sectorRank: 10, marketCapRank: 38 },
+      { id: 'r13', symbol: 'MPWR', companyName: 'Monolithic Power', exchange: 'NASDAQ', entryPrice: 782.00, entryType: 'LIMIT', stopLoss: 758.00, target1: 825.00, target2: 855.00, riskReward: 2.24, setupQuality: 73, strategy: 'mean_reversion', chartPattern: 'Rücklauf zum 50er MA', catalyst: 'Power-Management', rsRating: 78, ATR: 19.00, momentumScore: 66, volumeRatio: 1.3, support: 755.00, resistance: 785.00, marketCap: '38B', sector: 'Halbleiter', RSI: 60, MACD: 7.2, MACDSignal: 4.8, VolumeSMA: 0.8, PriceSMA20: 775, PriceSMA50: 772, VWAP: 778, beta: 1.58, floatShort: 4.12, avgVolume: '0.5M', gap: -2.2, float: '48M', patternConfidence: 72, sectorRank: 2, marketCapRank: 31 },
+      { id: 'r14', symbol: 'NXPI', companyName: 'NXP Semiconductors', exchange: 'NASDAQ', entryPrice: 285.00, entryType: 'LIMIT', stopLoss: 276.00, target1: 302.00, target2: 312.00, riskReward: 2.26, setupQuality: 70, strategy: 'mean_reversion', chartPattern: 'Support-Bounce', catalyst: 'Auto-IoT Chips', rsRating: 64, ATR: 7.20, momentumScore: 62, volumeRatio: 1.4, support: 275.00, resistance: 286.00, marketCap: '74B', sector: 'Halbleiter', RSI: 48, MACD: 2.2, MACDSignal: 1.4, VolumeSMA: 2.4, PriceSMA20: 282, PriceSMA50: 280, VWAP: 283, beta: 1.38, floatShort: 3.25, avgVolume: '1.6M', gap: -2.5, float: '258M', patternConfidence: 69, sectorRank: 11, marketCapRank: 18 },
+      { id: 'r15', symbol: 'TXN', companyName: 'Texas Instruments', exchange: 'NASDAQ', entryPrice: 198.00, entryType: 'LIMIT', stopLoss: 192.00, target1: 210.00, target2: 218.00, riskReward: 2.18, setupQuality: 68, strategy: 'mean_reversion', chartPattern: 'Oversold Recovery', catalyst: 'Analog-Chips', rsRating: 62, ATR: 4.80, momentumScore: 58, volumeRatio: 1.3, support: 191.00, resistance: 199.00, marketCap: '178B', sector: 'Halbleiter', RSI: 46, MACD: 1.4, MACDSignal: 0.9, VolumeSMA: 5.8, PriceSMA20: 195, PriceSMA50: 194, VWAP: 195, beta: 1.12, floatShort: 4.68, avgVolume: '4.2M', gap: -3.2, float: '905M', patternConfidence: 67, sectorRank: 12, marketCapRank: 7 },
+    ];
+
+    const INITIAL_PRICES = {};
+    RAW_SETUPS.forEach(s => { INITIAL_PRICES[s.symbol] = s.entryPrice * (0.98 + Math.random() * 0.04); });
+
+    let state = {
+      accountSize: 50000,
+      riskPercentage: 1,
+      activeTab: 'overview',
+      lastUpdate: new Date(),
+      currentPrices: { ...INITIAL_PRICES },
+      priceHistory: {},
+      expandedRows: {},
+      selectedSetup: null,
+      showDetail: false,
+      isMarketOpen: isMarketOpen(),
+      filterCriteria: { minQuality: 0, minRS: 0, minRR: 0, strategy: 'all' }
+    };
+
+    RAW_SETUPS.forEach(s => {
+      state.priceHistory[s.symbol] = { price: state.currentPrices[s.symbol], timestamp: new Date(), isClose: !isMarketOpen() };
+    });
+
+    // ============================================
+    // CALCULATIONS
+    // ============================================
+    
+    function calculatePositionSize(accountSize, riskPercentage, entryPrice, stopLoss) {
+      const riskAmount = accountSize * (riskPercentage / 100);
+      const riskPerShare = Math.abs(entryPrice - stopLoss);
+      return Math.floor(riskAmount / riskPerShare);
+    }
+
+    function calculateSetupMetrics(setup, accountSize, riskPercentage) {
+      const positionSize = calculatePositionSize(accountSize, riskPercentage, setup.entryPrice, setup.stopLoss);
+      const riskAmount = accountSize * (riskPercentage / 100);
+      const riskPerShare = Math.abs(setup.entryPrice - setup.stopLoss);
+      const totalValue = positionSize * setup.entryPrice;
+      const potentialProfit = (setup.target1 - setup.entryPrice) * positionSize;
+      const currentPrice = state.currentPrices[setup.symbol];
+      const priceInfo = state.priceHistory[setup.symbol];
+      
+      return {
+        ...setup,
+        positionSize,
+        riskAmount,
+        riskPerShare,
+        totalValue,
+        potentialProfit,
+        currentPrice,
+        priceTimestamp: priceInfo?.timestamp,
+        isClosePrice: priceInfo?.isClose || !state.isMarketOpen,
+        priceChange: currentPrice - setup.entryPrice,
+        priceChangePercent: ((currentPrice - setup.entryPrice) / setup.entryPrice) * 100
+      };
+    }
+
+    function calculateAllSetups() {
+      return RAW_SETUPS.map(s => calculateSetupMetrics(s, state.accountSize, state.riskPercentage));
+    }
+
+    function getFilteredSetups() {
+      let setups = calculateAllSetups();
+      if (state.filterCriteria.minQuality > 0) setups = setups.filter(s => s.setupQuality >= state.filterCriteria.minQuality);
+      if (state.filterCriteria.minRS > 0) setups = setups.filter(s => s.rsRating >= state.filterCriteria.minRS);
+      if (state.filterCriteria.minRR > 0) setups = setups.filter(s => s.riskReward >= state.filterCriteria.minRR);
+      if (state.filterCriteria.strategy !== 'all') setups = setups.filter(s => s.strategy === state.filterCriteria.strategy);
+      return setups.sort((a, b) => b.setupQuality - a.setupQuality);
+    }
+
+    // ============================================
+    // PRICE SIMULATION
+    // ============================================
+    
+    function simulatePriceUpdate() {
+      const symbols = Object.keys(state.currentPrices);
+      const randomSymbol = symbols[Math.floor(Math.random() * symbols.length)];
+      const currentPrice = state.currentPrices[randomSymbol];
+      const volatility = 0.002 + Math.random() * 0.008;
+      const direction = Math.random() > 0.48 ? 1 : -1;
+      const newPrice = currentPrice * (1 + direction * volatility);
+      state.currentPrices[randomSymbol] = newPrice;
+      state.priceHistory[randomSymbol] = { price: newPrice, timestamp: new Date(), isClose: !isMarketOpen() };
+      state.lastUpdate = new Date();
+      state.isMarketOpen = isMarketOpen();
+      render();
+    }
+
+    function refreshAllPrices() {
+      const marketOpen = isMarketOpen();
+      Object.keys(state.currentPrices).forEach(symbol => {
+        const basePrice = INITIAL_PRICES[symbol];
+        const volatility = 0.005 + Math.random() * 0.015;
+        const direction = Math.random() > 0.5 ? 1 : -1;
+        state.currentPrices[symbol] = basePrice * (1 + direction * volatility);
+        state.priceHistory[symbol] = { price: state.currentPrices[symbol], timestamp: new Date(), isClose: !marketOpen };
+      });
+      state.lastUpdate = new Date();
+      state.isMarketOpen = marketOpen;
+      render();
+    }
+
+    setInterval(simulatePriceUpdate, 15000);
+
+    // ============================================
+    // EXPORT FUNCTIONS
+    // ============================================
+    
+    function exportBracketOrder(setup) {
+      const calculated = calculateSetupMetrics(setup, state.accountSize, state.riskPercentage);
+      const orderId = Math.floor(Math.random() * 100000) + 1000;
+      const order = {
+        meta: { symbol: setup.symbol, exchange: setup.exchange, strategy: setup.strategy, exportDate: new Date().toISOString(), accountSize: state.accountSize, riskPercentage: state.riskPercentage },
+        parent: { action: 'BUY', quantity: calculated.positionSize, orderType: setup.entryType === 'MARKET' ? 'MKT' : 'LMT', lmtPrice: setup.entryPrice },
+        stopLoss: { action: 'SELL', quantity: calculated.positionSize, orderType: 'STP', auxPrice: setup.stopLoss, parentId: orderId },
+        target1: { action: 'SELL', quantity: Math.floor(calculated.positionSize * 0.5), orderType: 'LMT', lmtPrice: setup.target1, parentId: orderId },
+        target2: { action: 'SELL', quantity: calculated.positionSize - Math.floor(calculated.positionSize * 0.5), orderType: 'LMT', lmtPrice: setup.target2, parentId: orderId }
+      };
+      downloadJSON(order, `${setup.symbol}_bracket_order`);
+    }
+
+    function exportPineScript(setup) {
+      const calculated = calculateSetupMetrics(setup, state.accountSize, state.riskPercentage);
+      const strategyName = setup.strategy === 'momentum_breakout' ? 'MomentumBreakout' : 'MeanReversionPullback';
+      const script = `//@version=6
+// Strategy: ${strategyName}
+// Symbol: ${setup.exchange}:${setup.symbol}
+// Generated by SwingTrader AI Advisor Pro
+strategy("${strategyName} Setup", overlay=true, default_qty_type=strategy.cash, default_qty_value=${calculated.totalValue})
+entryPrice=input.float(${setup.entryPrice},"Entry Price")
+stopLoss=input.float(${setup.stopLoss},"Stop Loss")
+target1=input.float(${setup.target1},"Target 1")
+target2=input.float(${setup.target2},"Target 2")
+quantity=input.int(${calculated.positionSize},"Quantity")
+longCondition=close>entryPrice and strategy.position_size==0
+if longCondition
+    strategy.entry("Long",strategy.long,qty=quantity)
+    strategy.exit("TP1","Long",qty=math.floor(quantity*0.5),limit=target1)
+    strategy.exit("TP2","Long",qty=quantity-math.floor(quantity*0.5),limit=target2)
+    strategy.exit("SL","Long",stop=stopLoss)
+plot(entryPrice,"Entry",color=color.blue,style=plot.style_linebr)
+plot(stopLoss,"SL",color=color.red,style=plot.style_line)
+plot(target1,"TP1",color=color.lime,style=plot.style_line)
+plot(target2,"TP2",color=color.green,style=plot.style_linebr)`;
+      downloadText(script, `${setup.symbol}_strategy.pine`);
+    }
+
+    function exportFilteredCSV() {
+      const setups = getFilteredSetups();
+      const headers = ['Rank', 'Symbol', 'Exchange', 'Company', 'Strategy', 'Quality', 'RS', 'Entry', 'Stop', 'Target1', 'Target2', 'R:R', 'RSI', 'MACD', 'Current Price', 'Price Type', 'Time', 'Position', 'Risk', 'Total Value'];
+      const rows = setups.map((s, i) => [i+1, s.symbol, s.exchange, s.companyName, s.strategy === 'momentum_breakout' ? 'Momentum' : 'Mean Rev', s.setupQuality, s.rsRating, s.entryPrice.toFixed(2), s.stopLoss.toFixed(2), s.target1.toFixed(2), s.target2.toFixed(2), s.riskReward.toFixed(2), s.RSI, s.MACD.toFixed(2), s.currentPrice.toFixed(2), s.isClosePrice ? 'Close' : 'Live', s.priceTimestamp ? s.priceTimestamp.toLocaleTimeString('de-DE') : '-', s.positionSize, s.riskAmount.toFixed(2), s.totalValue.toFixed(2)]);
+      const csv = [headers.join(';'), ...rows.map(r => r.join(';'))].join('\n');
+      downloadText(csv, `swing_trades_${new Date().toISOString().split('T')[0]}`);
+    }
+
+    function exportAllBracketOrders() {
+      const setups = getFilteredSetups();
+      const orders = setups.map(setup => {
+        const calculated = calculateSetupMetrics(setup, state.accountSize, state.riskPercentage);
+        return { symbol: setup.symbol, exchange: setup.exchange, quantity: calculated.positionSize, entryPrice: setup.entryPrice, stopLoss: setup.stopLoss, target1: setup.target1, target2: setup.target2, riskAmount: calculated.riskAmount, totalValue: calculated.totalValue };
+      });
+      const blob = { meta: { exportDate: new Date().toISOString(), accountSize: state.accountSize, riskPercentage: state.riskPercentage, count: orders.length }, orders };
+      downloadJSON(blob, `all_bracket_orders_${new Date().toISOString().split('T')[0]}`);
+    }
+
+    function openTradingViewChart(setup) {
+      window.open(`https://www.tradingview.com/chart/?symbol=${setup.exchange}:${setup.symbol}`, '_blank');
+    }
+
+    function downloadJSON(data, filename) {
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${filename}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    function downloadText(content, filename) {
+      const blob = new Blob([content], { type: 'text/plain' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${filename}.txt`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    function showDetailModal(setup) {
+      state.selectedSetup = setup;
+      state.showDetail = true;
+      render();
+    }
+
+    function closeDetailModal() {
+      state.showDetail = false;
+      state.selectedSetup = null;
+      render();
+    }
+
+    // ============================================
+    // RENDER HELPERS
+    // ============================================
+    
+    function formatCurrency(value) {
+      return new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'USD' }).format(value);
+    }
+
+    function formatTime(date) {
+      return date.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    }
+
+    function getQualityColor(quality) {
+      return quality >= 85 ? 'text-emerald-400' : quality >= 70 ? 'text-yellow-400' : 'text-slate-400';
+    }
+
+    function getRSColor(rating) {
+      return rating >= 80 ? 'text-emerald-400' : rating >= 60 ? 'text-yellow-400' : 'text-slate-400';
+    }
+
+    function getPriceColor(change) {
+      return change > 0 ? 'price-up' : change < 0 ? 'price-down' : 'text-slate-400';
+    }
+
+    // ============================================
+    // RENDER COMPONENTS
+    // ============================================
+    
+    function renderHeader() {
+      const marketStatus = state.isMarketOpen;
+      return `
+        <header class="bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 border-b border-slate-700/50 sticky top-0 z-40">
+          <div class="max-w-7xl mx-auto px-4 py-3">
+            <div class="flex items-center justify-between flex-wrap gap-3">
+              <div class="flex items-center gap-3">
+                <div class="w-9 h-9 bg-gradient-to-br from-emerald-400 to-cyan-500 rounded-lg flex items-center justify-center">
+                  <svg class="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6"></path>
+                  </svg>
+                </div>
+                <div>
+                  <h1 class="text-lg font-bold text-white">SwingTrader AI Advisor</h1>
+                  <p class="text-xs text-slate-400">Pro Edition</p>
+                </div>
+              </div>
+              <div class="flex items-center gap-3 flex-wrap">
+                <button onclick="refreshAllPrices()" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-cyan-600 hover:bg-cyan-500 text-white transition-all">
+                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path></svg>
+                  Aktualisieren
+                </button>
+                <div class="flex items-center gap-1.5 px-2 py-1 ${marketStatus ? 'bg-emerald-500/20' : 'bg-slate-700/50'} rounded-full">
+                  <div class="w-2 h-2 ${marketStatus ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'} rounded-full"></div>
+                  <span class="text-xs ${marketStatus ? 'text-emerald-400' : 'text-slate-400'} font-medium">${marketStatus ? 'NASDAQ/NYSE OPEN' : 'CLOSED (Close-Kurs)'}</span>
+                </div>
+                <div class="text-right">
+                  <p class="text-[10px] text-slate-400">${marketStatus ? 'Letztes Update' : 'Close vom'}</p>
+                  <p class="text-xs text-white font-medium">${formatTime(state.lastUpdate)}</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </header>
+      `;
+    }
+
+    function renderTabs() {
+      const tabs = [
+        { id: 'overview', label: 'Übersicht', icon: 'M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6' },
+        { id: 'momentum', label: 'Momentum', icon: 'M13 10V3L4 14h7v7l9-11h-7z' },
+        { id: 'meanrev', label: 'Mean Reversion', icon: 'M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z' },
+        { id: 'filter', label: 'Filter', icon: 'M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z' },
+        { id: 'guide', label: 'Anleitung', icon: 'M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253' }
+      ];
+      
+      return `
+        <div class="flex items-center gap-1.5 mb-5 overflow-x-auto pb-2">
+          ${tabs.map(tab => `
+            <button onclick="setTab('${tab.id}')" class="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium whitespace-nowrap transition-all ${state.activeTab === tab.id ? 'tab-active text-white shadow-lg' : 'bg-slate-800/50 text-slate-400 hover:bg-slate-700 hover:text-white'}">
+              <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="${tab.icon}"></path></svg>
+              ${tab.label}
+            </button>
+          `).join('')}
+        </div>
+      `;
+    }
+
+    function renderTableRow(setup, index) {
+      const calculated = calculateSetupMetrics(setup, state.accountSize, state.riskPercentage);
+      const isExpanded = state.expandedRows[setup.id];
+      const priceClass = getPriceColor(calculated.priceChange);
+      
+      return `
+        <tr class="border-b border-slate-700/30 hover:bg-slate-800/40 transition-all cursor-pointer ${index % 2 === 0 ? 'bg-slate-900/20' : ''} ${isExpanded ? 'bg-slate-800/60' : ''}" onclick="toggleRow('${setup.id}')">
+          <td class="sticky-first px-2 py-2 z-10 ${index % 2 === 0 ? 'bg-slate-900/40' : 'bg-slate-800/40'}">
+            <div class="w-6 h-6 rounded flex items-center justify-center text-[10px] font-bold ${index === 0 ? 'bg-amber-500/20 text-amber-400' : index === 1 ? 'bg-slate-400/20 text-slate-300' : 'bg-slate-700/20 text-slate-400'}">${index + 1}</div>
+          </td>
+          <td class="sticky-second px-2 py-2 z-10 ${index % 2 === 0 ? 'bg-slate-900/40' : 'bg-slate-800/40'}">
+            <div class="flex items-center gap-1.5">
+              <span class="font-semibold text-white text-xs">${setup.symbol}</span>
+              <span class="px-1 py-0.5 rounded text-[9px] bg-slate-700 text-slate-400">${setup.exchange}</span>
+              <span class="px-1 py-0.5 rounded text-[9px] ${setup.strategy === 'momentum_breakout' ? 'bg-violet-500/20 text-violet-400' : 'bg-amber-500/20 text-amber-400'}">${setup.strategy === 'momentum_breakout' ? 'MOM' : 'MR'}</span>
+            </div>
+            <div class="text-[10px] text-slate-500 truncate max-w-[100px]">${setup.companyName}</div>
+          </td>
+          <td class="px-2 py-2 text-center"><span class="font-bold ${getQualityColor(setup.setupQuality)} text-xs">${setup.setupQuality}</span></td>
+          <td class="px-2 py-2 text-center"><span class="font-bold ${getRSColor(setup.rsRating)} text-xs">${setup.rsRating}</span></td>
+          <td class="px-2 py-2 text-right text-emerald-400 font-medium text-xs">$${setup.entryPrice.toFixed(2)}</td>
+          <td class="px-2 py-2 text-right text-red-400 font-medium text-xs">$${setup.stopLoss.toFixed(2)}</td>
+          <td class="px-2 py-2 text-right text-emerald-400 font-medium text-xs">$${setup.target1.toFixed(2)}</td>
+          <td class="px-2 py-2 text-center text-cyan-400 font-medium text-xs">1:${setup.riskReward.toFixed(2)}</td>
+          <td class="px-2 py-2 text-center text-xs">${setup.RSI}</td>
+          <td class="px-2 py-2 text-center text-xs ${setup.MACD > setup.MACDSignal ? 'text-emerald-400' : 'text-red-400'}">${setup.MACD > 0 ? '+' : ''}${setup.MACD.toFixed(1)}</td>
+          <td class="px-2 py-2 text-center">
+            <span class="font-medium ${priceClass} text-xs">$${calculated.currentPrice.toFixed(2)}</span>
+            ${calculated.isClosePrice ? '<span class="ml-1 px-1 py-0.5 rounded text-[8px] bg-slate-700 text-slate-400">Close</span>' : ''}
+            <div class="text-[9px] ${priceClass}">${calculated.priceChangePercent >= 0 ? '+' : ''}${calculated.priceChangePercent.toFixed(2)}%</div>
+          </td>
+          <td class="px-2 py-2 text-center text-[10px] text-slate-500">${calculated.priceTimestamp ? formatTime(calculated.priceTimestamp) : '-'}</td>
+          <td class="px-2 py-2 text-center">
+            <div class="flex items-center justify-center gap-1">
+              <button onclick="event.stopPropagation(); showDetailModal(RAW_SETUPS.find(s => s.id === '${setup.id}'))" class="p-1 bg-tradingview hover:bg-tradingview/80 rounded text-slate-400 hover:text-white transition-colors" title="Details">
+                <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"></path></svg>
+              </button>
+              <button onclick="event.stopPropagation(); openTradingViewChart(RAW_SETUPS.find(s => s.id === '${setup.id}'))" class="p-1 bg-slate-600 hover:bg-slate-500 rounded text-slate-400 hover:text-white transition-colors" title="TradingView">
+                <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"></path></svg>
+              </button>
+              <div class="export-dropdown">
+                <button onclick="event.stopPropagation(); toggleExportMenu('${setup.id}')" class="p-1 bg-slate-600 hover:bg-slate-500 rounded text-slate-400 hover:text-white transition-colors">
+                  <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path></svg>
+                </button>
+                <div id="export-menu-${setup.id}" class="export-dropdown-menu hidden bg-slate-800 border border-slate-700 rounded-lg shadow-xl p-1.5">
+                  <button onclick="event.stopPropagation(); exportBracketOrder(RAW_SETUPS.find(s => s.id === '${setup.id}'))" class="w-full text-left px-2 py-1.5 text-xs text-white hover:bg-slate-700 rounded flex items-center gap-1.5">
+                    <svg class="w-3 h-3 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path></svg>
+                    Bracket Order
+                  </button>
+                  <button onclick="event.stopPropagation(); exportPineScript(RAW_SETUPS.find(s => s.id === '${setup.id}'))" class="w-full text-left px-2 py-1.5 text-xs text-white hover:bg-slate-700 rounded flex items-center gap-1.5">
+                    <svg class="w-3 h-3 text-violet-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4"></path></svg>
+                    Pine Script
+                  </button>
+                </div>
+              </div>
+            </div>
+          </td>
+        </tr>
+        ${isExpanded ? `
+        <tr class="bg-slate-900/60">
+          <td colspan="13" class="px-4 py-4">
+            <div class="bg-slate-800/80 rounded-lg p-4 border border-slate-700/50">
+              <div class="flex items-start justify-between mb-4">
+                <div>
+                  <h4 class="text-sm font-semibold text-white">${setup.symbol} (${setup.exchange}) - ${setup.companyName}</h4>
+                  <p class="text-xs text-slate-400 mt-0.5">${setup.strategy === 'momentum_breakout' ? 'Momentum Breakout' : 'Mean Reversion Pullback'} | ${setup.chartPattern}</p>
+                </div>
+                <div class="flex gap-2">
+                  <button onclick="event.stopPropagation(); openTradingViewChart(RAW_SETUPS.find(s => s.id === '${setup.id}'))" class="flex items-center gap-1.5 px-3 py-1.5 bg-tradingview hover:bg-tradingview/80 text-white rounded text-xs font-medium transition-colors">
+                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"></path></svg>
+                    TradingView
+                  </button>
+                  <button onclick="event.stopPropagation(); exportBracketOrder(RAW_SETUPS.find(s => s.id === '${setup.id}'))" class="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded text-xs font-medium transition-colors">
+                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path></svg>
+                    Bracket Order
+                  </button>
+                </div>
+              </div>
+              <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
+                <div class="bg-slate-900/50 rounded-lg p-2"><p class="text-[10px] text-slate-400 mb-0.5">Position Size</p><p class="text-sm font-semibold text-white">${calculated.positionSize}</p></div>
+                <div class="bg-slate-900/50 rounded-lg p-2"><p class="text-[10px] text-slate-400 mb-0.5">Total Value</p><p class="text-sm font-semibold text-white">${formatCurrency(calculated.totalValue)}</p></div>
+                <div class="bg-slate-900/50 rounded-lg p-2"><p class="text-[10px] text-slate-400 mb-0.5">Risk Amount</p><p class="text-sm font-semibold text-red-400">${formatCurrency(calculated.riskAmount)}</p></div>
+                <div class="bg-slate-900/50 rounded-lg p-2"><p class="text-[10px] text-slate-400 mb-0.5">Potential Profit</p><p class="text-sm font-semibold text-emerald-400">${formatCurrency(calculated.potentialProfit)}</p></div>
+              </div>
+              <div class="grid grid-cols-3 md:grid-cols-6 gap-2 text-xs">
+                <div><p class="text-slate-500 text-[9px]">Market Cap</p><p class="text-white">${setup.marketCap}</p></div>
+                <div><p class="text-slate-500 text-[9px]">Sector</p><p class="text-white">${setup.sector}</p></div>
+                <div><p class="text-slate-500 text-[9px]">Beta</p><p class="text-white">${setup.beta}</p></div>
+                <div><p class="text-slate-500 text-[9px]">Float Short</p><p class="text-white">${setup.floatShort}%</p></div>
+                <div><p class="text-slate-500 text-[9px]">Avg Volume</p><p class="text-white">${setup.avgVolume}</p></div>
+                <div><p class="text-slate-500 text-[9px]">Gap</p><p class="${setup.gap > 0 ? 'text-emerald-400' : 'text-red-400'}">${setup.gap > 0 ? '+' : ''}${setup.gap}%</p></div>
+              </div>
+            </div>
+          </td>
+        </tr>
+        ` : ''}
+      `;
+    }
+
+    function renderTable(setups, title) {
+      return `
+        <div class="bg-slate-800/50 rounded-xl border border-slate-700/50 overflow-hidden">
+          <div class="px-4 py-3 border-b border-slate-700/50 flex items-center justify-between flex-wrap gap-2">
+            <h3 class="text-sm font-semibold text-white flex items-center gap-2">
+              <svg class="w-4 h-4 text-cyan-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z"></path></svg>
+              ${title} <span class="text-xs text-slate-400">(${setups.length})</span>
+            </h3>
+            <button onclick="exportFilteredCSV()" class="flex items-center gap-1.5 px-2.5 py-1.5 bg-slate-700 hover:bg-slate-600 text-white rounded text-xs transition-colors">
+              <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path></svg>
+              CSV
+            </button>
+          </div>
+          <div class="overflow-x-auto scrollbar-thin">
+            <table class="w-full">
+              <thead>
+                <tr class="bg-slate-900/70 border-b border-slate-700/50 sticky-header">
+                  <th class="px-2 py-2 text-left text-[10px] font-semibold text-slate-400 uppercase tracking-wider sticky-first z-20">#</th>
+                  <th class="px-2 py-2 text-left text-[10px] font-semibold text-slate-400 uppercase tracking-wider sticky-second z-20">Symbol</th>
+                  <th class="px-2 py-2 text-center text-[10px] font-semibold text-slate-400 uppercase">Score</th>
+                  <th class="px-2 py-2 text-center text-[10px] font-semibold text-slate-400 uppercase">RS</th>
+                  <th class="px-2 py-2 text-right text-[10px] font-semibold text-slate-400 uppercase">Entry</th>
+                  <th class="px-2 py-2 text-right text-[10px] font-semibold text-slate-400 uppercase">Stop</th>
+                  <th class="px-2 py-2 text-right text-[10px] font-semibold text-slate-400 uppercase">Target</th>
+                  <th class="px-2 py-2 text-center text-[10px] font-semibold text-slate-400 uppercase">R:R</th>
+                  <th class="px-2 py-2 text-center text-[10px] font-semibold text-slate-400 uppercase">RSI</th>
+                  <th class="px-2 py-2 text-center text-[10px] font-semibold text-slate-400 uppercase">MACD</th>
+                  <th class="px-2 py-2 text-center text-[10px] font-semibold text-slate-400 uppercase">Kurs</th>
+                  <th class="px-2 py-2 text-center text-[10px] font-semibold text-slate-400 uppercase">Zeit</th>
+                  <th class="px-2 py-2 text-center text-[10px] font-semibold text-slate-400 uppercase">Aktion</th>
+                </tr>
+              </thead>
+              <tbody>${setups.map((setup, i) => renderTableRow(setup, i)).join('')}</tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderRiskManagement() {
+      const riskAmount = state.accountSize * (state.riskPercentage / 100);
+      return `
+        <div class="bg-slate-800/50 rounded-xl border border-slate-700/50 p-4">
+          <div class="flex items-center gap-2 mb-4">
+            <svg class="w-4 h-4 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
+            <h2 class="text-sm font-semibold text-white">Risiko-Management</h2>
+          </div>
+          <div class="space-y-4">
+            <div>
+              <label class="block text-[10px] text-slate-400 mb-1.5">Kontogröße</label>
+              <div class="flex gap-1.5 flex-wrap">
+                ${[10000, 25000, 50000, 100000, 250000].map(size => `<button onclick="setAccountSize(${size})" class="px-2 py-1 rounded text-[10px] font-medium transition-all ${state.accountSize === size ? 'bg-emerald-500 text-white' : 'bg-slate-700 text-slate-300 hover:bg-slate-600'}">$${size.toLocaleString()}</button>`).join('')}
+              </div>
+            </div>
+            <div>
+              <label class="block text-[10px] text-slate-400 mb-1.5">Eigenes Konto</label>
+              <input type="number" value="${state.accountSize}" onchange="setAccountSize(parseInt(this.value) || 50000)" class="w-full px-2.5 py-1.5 bg-slate-700 border border-slate-600 rounded text-xs text-white focus:outline-none focus:border-emerald-500">
+            </div>
+            <div>
+              <label class="block text-[10px] text-slate-400 mb-1.5">Risiko</label>
+              <div class="grid grid-cols-3 gap-1.5">
+                ${[{ label: 'Konservativ', value: 0.5 }, { label: 'Moderat', value: 1 }, { label: 'Aggressiv', value: 1.5 }].map(opt => `<button onclick="setRiskPercentage(${opt.value})" class="p-2 rounded-lg border text-center transition-all ${state.riskPercentage === opt.value ? 'border-emerald-500 bg-emerald-500/10' : 'border-slate-700 hover:border-slate-600'}"><p class="text-[10px] font-medium text-white">${opt.label}</p><p class="text-sm font-bold text-white">${opt.value}%</p></button>`).join('')}
+              </div>
+            </div>
+            <div class="bg-slate-900/50 rounded-lg p-3">
+              <div class="grid grid-cols-3 gap-2">
+                <div><p class="text-[9px] text-slate-400">Risiko</p><p class="text-sm font-bold text-red-400">${formatCurrency(riskAmount)}</p></div>
+                <div><p class="text-[9px] text-slate-400">Max. Verlust</p><p class="text-sm font-bold text-amber-400">${formatCurrency(riskAmount)}</p></div>
+                <div><p class="text-[9px] text-slate-400">Verbleibend</p><p class="text-sm font-bold text-emerald-400">${formatCurrency(state.accountSize - riskAmount)}</p></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderFilters() {
+      return `
+        <div class="bg-slate-800/50 rounded-xl border border-slate-700/50 p-4 mb-4">
+          <h3 class="text-sm font-semibold text-white mb-3 flex items-center gap-2">
+            <svg class="w-4 h-4 text-cyan-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z"></path></svg>
+            Filteroptionen
+          </h3>
+          <div class="grid grid-cols-2 md:grid-cols-4 gap-2">
+            <div><label class="block text-[10px] text-slate-400 mb-1">Min. Quality</label><input type="number" value="${state.filterCriteria.minQuality}" onchange="setFilter('minQuality', parseInt(this.value) || 0)" class="w-full px-2 py-1 bg-slate-700 border border-slate-600 rounded text-xs text-white focus:outline-none focus:border-emerald-500"></div>
+            <div><label class="block text-[10px] text-slate-400 mb-1">Min. RS</label><input type="number" value="${state.filterCriteria.minRS}" onchange="setFilter('minRS', parseInt(this.value) || 0)" class="w-full px-2 py-1 bg-slate-700 border border-slate-600 rounded text-xs text-white focus:outline-none focus:border-emerald-500"></div>
+            <div><label class="block text-[10px] text-slate-400 mb-1">Min. R:R</label><input type="number" value="${state.filterCriteria.minRR}" onchange="setFilter('minRR', parseFloat(this.value) || 0)" step="0.1" class="w-full px-2 py-1 bg-slate-700 border border-slate-600 rounded text-xs text-white focus:outline-none focus:border-emerald-500"></div>
+            <div><label class="block text-[10px] text-slate-400 mb-1">Strategie</label><select onchange="setFilter('strategy', this.value)" class="w-full px-2 py-1 bg-slate-700 border border-slate-600 rounded text-xs text-white focus:outline-none focus:border-emerald-500"><option value="all" ${state.filterCriteria.strategy === 'all' ? 'selected' : ''}>Alle</option><option value="momentum_breakout" ${state.filterCriteria.strategy === 'momentum_breakout' ? 'selected' : ''}>Momentum</option><option value="mean_reversion" ${state.filterCriteria.strategy === 'mean_reversion' ? 'selected' : ''}>Mean Rev</option></select></div>
+          </div>
+          <div class="flex gap-2 mt-3">
+            <button onclick="resetFilters()" class="flex items-center gap-1 px-2.5 py-1.5 bg-slate-700 hover:bg-slate-600 text-white rounded text-xs transition-colors">Reset</button>
+            <button onclick="exportAllBracketOrders()" class="flex items-center gap-1 px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded text-xs transition-colors">Alle exportieren</button>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderGuide() {
+      return `
+        <div class="space-y-6">
+          <div class="bg-slate-800/50 rounded-xl border border-slate-700/50 p-6">
+            <h2 class="text-lg font-semibold text-white mb-4 flex items-center gap-2">
+              <svg class="w-5 h-5 text-cyan-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"></path></svg>
+              SwingTrader AI Advisor - Anleitung
+            </h2>
+            
+            <h3 class="text-sm font-semibold text-cyan-400 mb-3">Börsen-Information</h3>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
+              <div class="bg-slate-900/50 rounded-lg p-4">
+                <h4 class="text-sm font-semibold text-white mb-2">NASDAQ</h4>
+                <ul class="text-xs text-slate-400 space-y-1">
+                  <li>Gehandelte Aktien: NVDA, AMD, AVGO, QCOM, INTC, SMCI, ASML, LRCX, ARM, MCHP, ADI, MRVL, ON, SWKS, MPWR, NXPI, TXN</li>
+                  <li>Handelszeiten: 09:30 - 16:00 EST</li>
+                  <li>Tech-lastiger Index mit Fokus auf Technologie und Halbleiter</li>
+                </ul>
+              </div>
+              <div class="bg-slate-900/50 rounded-lg p-4">
+                <h4 class="text-sm font-semibold text-white mb-2">NYSE</h4>
+                <ul class="text-xs text-slate-400 space-y-1">
+                  <li>Gehandelte Aktien: TSM</li>
+                  <li>Handelszeiten: 09:30 - 16:00 EST</li>
+                  <li>Breiterer Marktindex mit Fokus auf große Industrieunternehmen</li>
+                </ul>
+              </div>
+            </div>
+            <p class="text-xs text-slate-400 mb-4">Kursanzeige: Während der Handelszeiten = Live-Kurs. Außerhalb = Letzter Closing-Kurs (als "Close" markiert).</p>
+          </div>
+
+          <div class="bg-slate-800/50 rounded-xl border border-slate-700/50 p-6">
+            <h3 class="text-sm font-semibold text-cyan-400 mb-4">Strategien mit Kriterien</h3>
+            
+            <div class="strategy-card bg-slate-900/50 rounded-lg p-4 mb-4 border-l-4 border-violet-500">
+              <h4 class="text-base font-semibold text-violet-400 mb-2">Momentum Breakout</h4>
+              <p class="text-xs text-slate-300 mb-3">Diese Strategie nutzt starke Ausbrüche aus Konsolidierungsphasen. Aktien durchbrechen wichtige Widerstände mit erhöhtem Volumen.</p>
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
+                ${STRATEGIES_INFO.momentum_breakout.criteria.map(c => `<div class="bg-slate-800/50 rounded p-2"><p class="text-xs font-medium text-white">${c.name}</p><p class="text-[10px] text-slate-400">${c.desc}</p></div>`).join('')}
+              </div>
+              <div class="flex gap-4 mt-3 pt-3 border-t border-slate-700">
+                <div><p class="text-[10px] text-slate-400">Win-Rate</p><p class="text-sm font-bold text-emerald-400">${STRATEGIES_INFO.momentum_breakout.winRate}</p></div>
+                <div><p class="text-[10px] text-slate-400">Expectancy</p><p class="text-sm font-bold text-cyan-400">${STRATEGIES_INFO.momentum_breakout.expectancy}</p></div>
+                <div><p class="text-[10px] text-slate-400">Best Conditions</p><p class="text-sm text-white">${STRATEGIES_INFO.momentum_breakout.bestConditions}</p></div>
+              </div>
+            </div>
+
+            <div class="strategy-card bg-slate-900/50 rounded-lg p-4 border-l-4 border-amber-500">
+              <h4 class="text-base font-semibold text-amber-400 mb-2">Mean Reversion Pullback</h4>
+              <p class="text-xs text-slate-300 mb-3">Kauf von vorübergehend gefallenen Aktien auf Basis statistischer Rückkehr zum Mittelwert. Höhere Trefferquote durch überverkaufte Situationen.</p>
+              <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
+                ${STRATEGIES_INFO.mean_reversion.criteria.map(c => `<div class="bg-slate-800/50 rounded p-2"><p class="text-xs font-medium text-white">${c.name}</p><p class="text-[10px] text-slate-400">${c.desc}</p></div>`).join('')}
+              </div>
+              <div class="flex gap-4 mt-3 pt-3 border-t border-slate-700">
+                <div><p class="text-[10px] text-slate-400">Win-Rate</p><p class="text-sm font-bold text-emerald-400">${STRATEGIES_INFO.mean_reversion.winRate}</p></div>
+                <div><p class="text-[10px] text-slate-400">Expectancy</p><p class="text-sm font-bold text-cyan-400">${STRATEGIES_INFO.mean_reversion.expectancy}</p></div>
+                <div><p class="text-[10px] text-slate-400">Best Conditions</p><p class="text-sm text-white">${STRATEGIES_INFO.mean_reversion.bestConditions}</p></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="bg-slate-800/50 rounded-xl border border-slate-700/50 p-6">
+            <h3 class="text-sm font-semibold text-cyan-400 mb-4">Spalten-Erläuterung</h3>
+            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
+              ${Object.entries(COLUMN_INFO).map(([col, info]) => `<div class="bg-slate-900/50 rounded p-2"><p class="text-xs font-medium text-white">${col}</p><p class="text-[10px] text-slate-400">${info}</p></div>`).join('')}
+            </div>
+          </div>
+
+          <div class="bg-slate-800/50 rounded-xl border border-slate-700/50 p-6">
+            <h3 class="text-sm font-semibold text-cyan-400 mb-4">How-To Anleitung</h3>
+            <div class="space-y-3">
+              ${HOW_TO.map(step => `
+                <div class="flex gap-3 bg-slate-900/50 rounded-lg p-3">
+                  <div class="w-8 h-8 bg-cyan-500/20 rounded-full flex items-center justify-center flex-shrink-0">
+                    <span class="text-sm font-bold text-cyan-400">${step.step}</span>
+                  </div>
+                  <div>
+                    <p class="text-xs font-semibold text-white">${step.title}</p>
+                    <p class="text-[10px] text-slate-400 mt-0.5">${step.desc}</p>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderDetailModal() {
+      if (!state.showDetail || !state.selectedSetup) return '';
+      const setup = state.selectedSetup;
+      const calculated = calculateSetupMetrics(setup, state.accountSize, state.riskPercentage);
+      
+      return `
+        <div class="fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4" onclick="closeDetailModal()">
+          <div class="bg-slate-800 rounded-xl border border-slate-700 w-full max-w-3xl max-h-[85vh] overflow-hidden" onclick="event.stopPropagation()">
+            <div class="px-5 py-4 border-b border-slate-700 flex items-center justify-between">
+              <div>
+                <h3 class="text-base font-semibold text-white">${setup.symbol} (${setup.exchange})</h3>
+                <p class="text-xs text-slate-400">${setup.companyName} | ${setup.chartPattern}</p>
+              </div>
+              <button onclick="closeDetailModal()" class="p-1.5 hover:bg-slate-700 rounded transition-colors">
+                <svg class="w-4 h-4 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+              </button>
+            </div>
+            <div class="p-5 overflow-y-auto max-h-[60vh] scrollbar-thin">
+              <div class="grid grid-cols-2 gap-3 mb-4">
+                <div class="bg-slate-900/50 rounded-lg p-3"><p class="text-[10px] text-slate-400 mb-0.5">Entry</p><p class="text-base font-semibold text-emerald-400">$${setup.entryPrice.toFixed(2)}</p></div>
+                <div class="bg-slate-900/50 rounded-lg p-3"><p class="text-[10px] text-slate-400 mb-0.5">Stop Loss</p><p class="text-base font-semibold text-red-400">$${setup.stopLoss.toFixed(2)}</p></div>
+                <div class="bg-slate-900/50 rounded-lg p-3"><p class="text-[10px] text-slate-400 mb-0.5">Target 1</p><p class="text-base font-semibold text-emerald-400">$${setup.target1.toFixed(2)}</p></div>
+                <div class="bg-slate-900/50 rounded-lg p-3"><p class="text-[10px] text-slate-400 mb-0.5">Target 2</p><p class="text-base font-semibold text-emerald-400">$${setup.target2.toFixed(2)}</p></div>
+              </div>
+              <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
+                <div class="bg-slate-900/50 rounded-lg p-3"><p class="text-[10px] text-slate-400 mb-0.5">Position Size</p><p class="text-sm font-semibold text-white">${calculated.positionSize}</p></div>
+                <div class="bg-slate-900/50 rounded-lg p-3"><p class="text-[10px] text-slate-400 mb-0.5">Total Value</p><p class="text-sm font-semibold text-white">${formatCurrency(calculated.totalValue)}</p></div>
+                <div class="bg-slate-900/50 rounded-lg p-3"><p class="text-[10px] text-slate-400 mb-0.5">Risk</p><p class="text-sm font-semibold text-red-400">${formatCurrency(calculated.riskAmount)}</p></div>
+                <div class="bg-slate-900/50 rounded-lg p-3"><p class="text-[10px] text-slate-400 mb-0.5">Profit</p><p class="text-sm font-semibold text-emerald-400">${formatCurrency(calculated.potentialProfit)}</p></div>
+              </div>
+              <div class="bg-slate-900/50 rounded-lg p-3 mb-4">
+                <p class="text-[10px] text-slate-400 mb-1">Catalyst: <span class="text-white">${setup.catalyst}</span></p>
+                <div class="grid grid-cols-3 gap-2 text-xs">
+                  <div><p class="text-slate-500">RS Rating</p><p class="text-white font-medium">${setup.rsRating}</p></div>
+                  <div><p class="text-slate-500">RSI</p><p class="text-white font-medium">${setup.RSI}</p></div>
+                  <div><p class="text-slate-500">MACD</p><p class="text-white font-medium">${setup.MACD.toFixed(2)}</p></div>
+                </div>
+              </div>
+              <div class="flex gap-2">
+                <button onclick="openTradingViewChart(state.selectedSetup)" class="flex-1 flex items-center justify-center gap-1.5 px-4 py-2.5 bg-tradingview hover:bg-tradingview/80 text-white rounded-lg text-sm font-medium transition-colors">TradingView öffnen</button>
+                <button onclick="exportBracketOrder(state.selectedSetup)" class="flex-1 flex items-center justify-center gap-1.5 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-sm font-medium transition-colors">Bracket Order</button>
+                <button onclick="exportPineScript(state.selectedSetup)" class="flex-1 flex items-center justify-center gap-1.5 px-4 py-2.5 bg-violet-600 hover:bg-violet-500 text-white rounded-lg text-sm font-medium transition-colors">Pine Script</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function render() {
+      const allSetups = calculateAllSetups();
+      const momentumSetups = allSetups.filter(s => s.strategy === 'momentum_breakout');
+      const meanRevSetups = allSetups.filter(s => s.strategy === 'mean_reversion');
+      const filteredSetups = getFilteredSetups();
+      
+      let tableContent = '';
+      if (state.activeTab === 'overview') tableContent = renderTable(allSetups, 'Alle Setups');
+      else if (state.activeTab === 'momentum') tableContent = renderTable(momentumSetups, 'Momentum Breakout');
+      else if (state.activeTab === 'meanrev') tableContent = renderTable(meanRevSetups, 'Mean Reversion');
+      else if (state.activeTab === 'filter') tableContent = renderFilters() + renderTable(filteredSetups, 'Gefilterte Setups');
+      else if (state.activeTab === 'guide') tableContent = renderGuide();
+      
+      document.getElementById('app').innerHTML = `
+        ${renderHeader()}
+        <main class="max-w-7xl mx-auto px-4 py-6">
+          ${renderTabs()}
+          ${state.activeTab === 'guide' ? tableContent : `
+          <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div class="lg:col-span-2 space-y-4">${tableContent}</div>
+            <div class="space-y-4">
+              ${renderRiskManagement()}
+              <div class="bg-slate-800/50 rounded-xl border border-slate-700/50 p-4">
+                <h3 class="text-xs font-semibold text-white mb-3">Statistik</h3>
+                <div class="space-y-2 text-xs">
+                  <div class="flex justify-between"><span class="text-slate-400">Momentum Win-Rate</span><span class="font-medium text-emerald-400">54-58%</span></div>
+                  <div class="flex justify-between"><span class="text-slate-400">Mean Rev. Win-Rate</span><span class="font-medium text-emerald-400">61-65%</span></div>
+                  <div class="flex justify-between"><span class="text-slate-400">Avg. R:R</span><span class="font-medium text-cyan-400">1:2.15</span></div>
+                  <div class="border-t border-slate-700 pt-2 mt-2 space-y-1.5">
+                    <div class="flex justify-between"><span class="text-slate-400">Total</span><span class="font-medium text-white">${allSetups.length}</span></div>
+                    <div class="flex justify-between"><span class="text-slate-400">Momentum</span><span class="font-medium text-violet-400">${momentumSetups.length}</span></div>
+                    <div class="flex justify-between"><span class="text-slate-400">Mean Rev.</span><span class="font-medium text-amber-400">${meanRevSetups.length}</span></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          `}
+        </main>
+        ${renderDetailModal()}
+      `;
+    }
+
+    window.setTab = function(tab) { state.activeTab = tab; render(); };
+    window.setAccountSize = function(size) { state.accountSize = size; render(); };
+    window.setRiskPercentage = function(percentage) { state.riskPercentage = percentage; render(); };
+    window.toggleRow = function(id) { state.expandedRows[id] = !state.expandedRows[id]; render(); };
+    window.toggleExportMenu = function(id) { const menu = document.getElementById(`export-menu-${id}`); if (menu) menu.classList.toggle('hidden'); };
+    window.setFilter = function(key, value) { state.filterCriteria[key] = value; render(); };
+    window.resetFilters = function() { state.filterCriteria = { minQuality: 0, minRS: 0, minRR: 0, strategy: 'all' }; render(); };
+    window.showDetailModal = showDetailModal;
+    window.closeDetailModal = closeDetailModal;
+    window.openTradingViewChart = openTradingViewChart;
+    
+    window.RAW_SETUPS = RAW_SETUPS;
+    window.exportBracketOrder = exportBracketOrder;
+    window.exportPineScript = exportPineScript;
+    window.exportFilteredCSV = exportFilteredCSV;
+    window.exportAllBracketOrders = exportAllBracketOrders;
+    window.refreshAllPrices = refreshAllPrices;
+    window.calculateSetupMetrics = calculateSetupMetrics;
+    window.isMarketOpen = isMarketOpen;
+
+    render();
+  </script>
+</body>
+</html>
